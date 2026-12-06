@@ -1,0 +1,61 @@
+{
+  "app": "partcraft",
+  "css": [
+    "partcraft.css",
+    "laser/laser-panel.css",
+    "vault/vault-panel.css",
+    "nurbs-ui/nurbs-ui.css"
+  ],
+  "module": "partcraft.js",
+  "imports": {
+    "three": "./assets/vendor/three/0.186.1/three.module.js",
+    "three/addons/": "./assets/vendor/three/0.186.1/addons/",
+    "manifold-3d": "./assets/vendor/manifold-3d/3.5.4/manifold.js",
+    "@noble/curves/": "./assets/vendor/noble-curves/2.4.0/",
+    "@noble/hashes/": "./assets/vendor/noble-hashes/2.4.0/",
+    "@noble/ciphers/": "./assets/vendor/noble-ciphers/2.4.0/",
+    "three-gpu-pathtracer": "./assets/vendor/three-gpu-pathtracer/0.0.26/index.module.js",
+    "three-mesh-bvh": "./assets/vendor/three-mesh-bvh/0.9.15/index.module.js",
+    "three/examples/jsm/postprocessing/Pass.js": "./assets/vendor/three-gpu-pathtracer/0.0.26/three-addons/Pass.js",
+    "oidn-weights": "./assets/vendor/oidn-weights/2.3.0/rt_hdr_alb_nrm_small.tza"
+  },
+  "phone": true,
+  "devices": true,
+  "calc": true,
+  "reasons": true,
+  "teamwork": true,
+  "totals": true,
+  "lessons": true,
+  "docinfo": true,
+  "ai-suggest": true,
+  "ai-activity": true,
+  "ai-ask": true,
+  "access": true,
+  "fields": true,
+  "propgrid": true,
+  "panels": [
+    "move",
+    "window"
+  ],
+  "isolate": "require-corp",
+  "addons": "own",
+  "accepts": [
+    "live",
+    "partlink"
+  ],
+  "input": "input-partcraft.js",
+  "inputGroup": "keys",
+  "workspaces": {
+    "layouts": [
+      "docked",
+      "toolbox",
+      "autorev", "duncan", "vector", "sketch", "rhino", "pro-cad1", "pro-cad2", "pro-cad3", "pro-cad4", "drafting", "simple"
+    ],
+    "adapter": "workspace-partcraft.js"
+  },
+  "hardware": true,
+  "toolbarRows": "auto",
+  "problems": true,
+  "nodes": true,
+  "engines": true
+}
