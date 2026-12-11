@@ -1,0 +1,214 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/**
+ * pick-ui.js: partcraft.js's 9 bindings for this topic, moved out of init() unchanged (0.10 PERF.71, code-mains-10; no behaviour change).
+ * mountPick(ctx) is called once by init(); ctx carries what the closure shared with this code: values by name, and
+ * accessors for the variables init() assigns (read and written as ctx.<name>, exactly as the closure's own variable was).
+ */
+import { faceRefAt } from './kernel.js';
+import * as V from './vec.js';
+import { edgeRef, faceRef, findEdge, findFace } from './brep.js';
+import * as P from './part.js';
+import { t } from './i18n.js';
+import { parallelEdges, bodyEdges } from './select-parallel.js';   // 0.14 MW.120
+import { hiddenGeometry } from './bodies.js';
+import { faceIndicesOf, edgeIndicesOf, RuleError } from './select-rules.js';   // 0.14 MW.309
+
+export function mountPick(ctx) {
+  const { ST, status, exact, named, exactWhy, rebuild, commit, renderAll, focusStage, notInDesign } = ctx;
+
+  // ---------------------------------------------------------------- 3D picking
+  function isFlatFace(hit) {
+    if (!hit || hit.kind !== 'face') return false;
+    if (named() && hit.face !== undefined) return ST.regen.faces[hit.face]?.type === 'plane';
+    if (hit.feature && ST.regen && faceRefAt(ST.regen, hit.feature, hit.normal, hit.point).kind === 'face') return true;
+    // a facet of a curved surface has at least one smooth neighbour
+    const mesh = ST.regen?.mesh;
+    if (!mesh) return false;
+    const grp = ST.view.planarGroups();
+    const g = grp.groups[hit.group];
+    const inG = new Set(g.tris);
+    const I = mesh.indices;
+    const key = (a, b) => (a < b ? a + ',' + b : b + ',' + a);
+    const edgeTri = new Map();
+    for (let t = 0; t < I.length / 3; t++) for (let k = 0; k < 3; k++) { const kk = key(I[t * 3 + k], I[t * 3 + (k + 1) % 3]); if (!edgeTri.has(kk)) edgeTri.set(kk, []); edgeTri.get(kk).push(t); }
+    for (const t of g.tris) for (let k = 0; k < 3; k++) {
+      for (const o of edgeTri.get(key(I[t * 3 + k], I[t * 3 + (k + 1) % 3])) || []) {
+        if (inG.has(o)) continue;
+        const n2 = grp.groups[grp.faceOf[o]].n;
+        if (V.dot(n2, g.n) > Math.cos(20 * Math.PI / 180)) return false;
+      }
+    }
+    return true;
+  }
+
+  /** Hover / highlight of a whole exact edge (all its segments), else the one segment. */
+  const edgeHover = (h) => (named() && h.edge !== undefined ? { kind: 'edges', edges: [h.edge] } : h);
+  function edgePick(i) {
+    const e = ST.regen.edges[i];
+    return { kind: 'edge', a: e.a, b: e.b, edge: i, ref: edgeRef(e), info: e };
+  }
+  function facePickAt(fi) {
+    const f = ST.regen.faces[fi];
+    return f ? { kind: 'face', face: fi, ref: faceRef(f), info: f } : null;
+  }
+  /** Marks in the view: Shift-picked edges/faces, and the references of the feature being picked for. */
+  function showMarks() {
+    if (!named()) { ST.view.setMarks(null); return; }
+    const edges = [], faces = [];
+    for (const m of ST.multi) { if (m.kind === 'edge') edges.push(m.edge); else if (m.kind === 'face') faces.push(m.face); }   // 0.14 MW.214: a Ctrl+click selection can hold points too
+    if (ST.mode === 'pick') {
+      const f = P.featureById(ST.part, ST.editing);
+      if (f?.edges) for (const r of f.edges) { const i = findEdge(ST.regen.edges, r); if (i >= 0) edges.push(i); }
+      if (f?.faces) for (const r of f.faces) { const i = findFace(ST.regen.faces, r); if (i >= 0) faces.push(i); }
+    }
+    ST.view.setMarks(edges.length || faces.length ? { edges, faces } : null);
+  }
+
+  /** The selected feature, when it takes references picked in the view (patterns, mirror). */
+  function refFeature() {
+    if (ST.sel?.kind !== 'feature') return null;
+    const f = P.featureById(ST.part, ST.sel.id);
+    return f && ['lpattern', 'cpattern', 'mirror'].includes(f.type) ? f : null;
+  }
+
+  // ---------------------------------------------------------------- picking references (fillet / chamfer / shell)
+  /** Show the part as it is before the feature, so its edges or faces can be clicked on and off. */
+  function startPick(id) {
+    const f = P.featureById(ST.part, id);
+    if (!f || !ctx.PICKERS.has(f.type) || notInDesign()) return;
+    if (!ST.useExact && !(ctx.PICK_ON_MESH.has(f.type) && named())) { status(exactWhy(t('kernel.what.pick'), exact.state === 'loading' ? t('app.pick.needs_exact_loading') : t('app.pick.needs_exact_off'))); return; }
+    if (ST.mode === 'sketch') ctx.exitSketch();
+    ST.mode = 'pick'; ST.editing = id; ST.sel = { kind: 'feature', id };
+    ST.pick = null; ST.multi = []; ST.view.setHighlight(null);
+    rebuild(); renderAll();
+    status(f.type === 'thread' ? t('thread.ui.pick_start', { name: f.name }) : f.type === 'draft' ? t('app.pick.start_draft', { name: f.name }) : f.type === 'shell' ? t('app.pick.start_shell', { name: f.name }) : f.type === 'defeature' ? t('app.pick.start_defeature', { name: f.name }) : f.type === 'cornerrelief' ? t('app.pick.start_corner', { name: f.name }) : f.type === 'knurl' ? t('knurl.ui.pick_start', { name: f.name }) : f.type === 'emboss' ? t('emboss.ui.pick_start', { name: f.name }) : f.type === 'scaleface' ? t('scaleface.ui.pick_start', { name: f.name }) : t('app.pick.start_edges', { name: f.name }), true);
+    focusStage();
+  }
+  function endPick() {
+    if (ST.mode !== 'pick') return;
+    const id = ST.editing;
+    ST.mode = 'model'; ST.editing = null;
+    ST.sel = id && P.featureById(ST.part, id) ? { kind: 'feature', id } : null;
+    ST.view.setHover(null);
+    rebuild(); renderAll(); status('');
+  }
+  function pickRef(h) {
+    const f = P.featureById(ST.part, ST.editing);
+    if (!f || !named()) return;
+    if (ctx.FACE_PICKERS.has(f.type)) {
+      if (!h || h.kind !== 'face' || h.face === undefined) { status(t('app.pick.click_face'), true); return; }
+      const fc = ST.regen.faces[h.face];
+      if (!fc?.name) { status(t('app.pick.face_unnamed'), true); return; }
+      if (f.type === 'thread' && fc.type !== 'cylinder') { status(t('thread.ui.pick_round'), true); return; }
+      if (f.type === 'scaleface' && fc.type !== 'plane') { status(t('scaleface.err.not_flat', { face: fc.name }), true); return; }   // 0.14 MW.400
+      const i = f.faces.findIndex((r) => findFace(ST.regen.faces, r) === h.face);
+      commit(i >= 0 ? t('app.undo.drop_face') : t('app.undo.add_face'), () => { const g = P.featureById(ST.part, f.id); if (i >= 0) g.faces.splice(i, 1); else { if (g.type === 'scaleface') g.faces.length = 0; g.faces.push(faceRef(fc)); if (g.type === 'emboss' && g.faces.length === 1) g.method = fc.type === 'plane' ? 'project' : 'wrap'; } });   // 0.13 ORS4.26: the first face says flat or round
+      status(t('app.pick.faces_open', { name: f.name, n: P.featureById(ST.part, f.id).faces.length }), true);
+      return;
+    }
+    if (!h || h.kind !== 'edge' || h.edge === undefined) { status(t('app.pick.click_edge'), true); return; }
+    const e = ST.regen.edges[h.edge];
+    const i = f.edges.findIndex((r) => findEdge(ST.regen.edges, r) === h.edge);
+    commit(i >= 0 ? t('app.undo.drop_edge') : t('app.undo.add_edge'), () => { const g = P.featureById(ST.part, f.id); if (i >= 0) g.edges.splice(i, 1); else g.edges.push(edgeRef(e)); });
+    status(t('app.pick.edges_count', { name: f.name, n: P.featureById(ST.part, f.id).edges.length }), true);
+  }
+
+  // ---------------------------------------------------------------- 0.14 MW.120: Select parallel edges
+  /** The edge pick the command starts from: the first Shift pick when that is an edge, else the clicked one. */
+  function parallelSeed() {
+    if (ST.mode !== 'model' || !named()) return null;
+    const s = ST.multi.length ? ST.multi.find((m) => m.kind === 'edge') : ST.pick;   // 0.14 MW.214: the first edge of a mixed selection
+    return s?.kind === 'edge' && s.edge !== undefined ? s : null;
+  }
+  /** Add every other straight edge of the seed's body that runs the same way to the picks (nothing in the part changes). */
+  function selectParallel() {
+    const seed = parallelSeed();
+    if (!seed) { status(t('app.pick.parallel_need')); return; }
+    const same = bodyEdges(ST.regen, seed.edge), hidden = hiddenGeometry(ST.part, ST.regen);
+    const only = hidden ? new Set([...(same || ST.regen.edges.keys())].filter((i) => !hidden.edges.has(i))) : same;
+    const found = parallelEdges(ST.regen.edges, seed.edge, { only });
+    if (found.error) { status(t('app.pick.parallel_need')); return; }
+    if (!found.length) { status(t('app.pick.parallel_none')); return; }
+    const picks = ST.multi.length ? [...ST.multi] : [edgePick(seed.edge)];
+    const have = new Set(picks.map((m) => m.edge));
+    const added = found.filter((i) => !have.has(i));
+    ST.multi = [...picks, ...added.map(edgePick)];
+    ST.pick = null; ST.view.setHighlight(null);
+    showMarks(); ctx.renderProps();
+    status(added.length ? t('app.pick.parallel_added', { n: added.length }) : t('app.pick.parallel_all'));
+  }
+  /** The command's button follows the pick (a pick redraws the panel, not the toolbar). */
+  function syncParallel() {
+    const ok = !!parallelSeed() && ST.ws === ctx.DESIGN;
+    for (const b of ctx.ui.tools.querySelectorAll('[data-cmd="select-parallel"]')) {
+      b.disabled = !ok;
+      if (ok) b.removeAttribute('title'); else b.setAttribute('title', t('app.pick.parallel_need'));
+    }
+  }
+
+
+  // ---------------------------------------------------------------- 0.14 MW.309: Select by rule
+  /** "edges where <rule>" / "faces where <rule>" → { kind, rule, indices } on the body as it is now, or { error }. The script picks with the same code. */
+  function ruleMatches(text) {
+    const m = /^\s*(edges|faces)\s+where\s+([\s\S]*)$/i.exec(text);
+    if (!m) return { error: t('app.rule.form') };
+    const kind = m[1].toLowerCase(), rule = m[2].trim();
+    try {
+      const body = { faces: ST.regen.faces, edges: ST.regen.edges };
+      return { kind, rule, indices: kind === 'edges' ? edgeIndicesOf(body, rule) : faceIndicesOf(body, rule) };
+    } catch (e) { if (e instanceof RuleError) return { error: e.message }; throw e; }
+  }
+  let ruleBox = null;
+  function closeRuleBox() { if (ruleBox) { ruleBox.remove(); ruleBox = null; ST.view?.setMarks(null); showMarks(); } }
+  /** A small box: type a rule, the matches light up with a count; Select makes them the selection; Copy puts the script line on the clipboard. */
+  function selectByRule() {
+    if (ST.mode !== 'model' || !named() || !ST.regen?.faces) { status(t('app.rule.need_body')); return; }
+    if (ruleBox) { ruleBox.querySelector('input').focus(); return; }
+    const box = document.createElement('div');
+    box.className = 'pc-rule-box card shadow';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', t('app.rule.title'));
+    box.style.cssText = 'position:fixed;right:1rem;top:5rem;z-index:1080;width:min(30rem,92vw);padding:.75rem;';
+    box.innerHTML = '<label class="form-label fw-semibold" for="pc-rule-input"></label>'
+      + '<input id="pc-rule-input" class="form-control form-control-sm font-monospace" type="text" spellcheck="false" autocomplete="off" value="faces where top">'
+      + '<div class="small mt-1" data-rule-count aria-live="polite"></div>'
+      + '<div class="d-flex gap-2 mt-2"><button type="button" class="btn btn-sm btn-primary" data-rule-select></button>'
+      + '<button type="button" class="btn btn-sm btn-outline-secondary" data-rule-copy></button>'
+      + '<button type="button" class="btn btn-sm btn-outline-secondary ms-auto" data-rule-close></button></div>';
+    box.querySelector('label').textContent = t('app.rule.title');
+    box.querySelector('[data-rule-select]').textContent = t('app.rule.select');
+    box.querySelector('[data-rule-copy]').textContent = t('app.rule.copy');
+    box.querySelector('[data-rule-close]').textContent = t('app.rule.close');
+    const input = box.querySelector('input'), count = box.querySelector('[data-rule-count]');
+    const light = () => {
+      const r = ruleMatches(input.value);
+      box.dataset.matches = r.indices ? String(r.indices.length) : '';
+      if (r.error) { count.textContent = r.error; ST.view.setMarks(null); return r; }
+      count.textContent = t(r.kind === 'edges' ? 'app.rule.count_edges' : 'app.rule.count_faces', { n: r.indices.length });
+      ST.view.setMarks(r.indices.length ? (r.kind === 'edges' ? { edges: r.indices, faces: [] } : { edges: [], faces: r.indices }) : null);
+      return r;
+    };
+    input.addEventListener('input', light);
+    box.querySelector('[data-rule-select]').addEventListener('click', () => {
+      const r = light();
+      if (r.error || !r.indices.length) { if (!r.error) status(t('app.rule.none', { rule: r.rule })); return; }
+      ST.multi = r.indices.map((i) => (r.kind === 'edges' ? edgePick(i) : facePickAt(i))).filter(Boolean);
+      ST.pick = null; ST.view.setHighlight(null);
+      showMarks(); ctx.renderProps();
+      status(t(r.kind === 'edges' ? 'app.rule.selected_edges' : 'app.rule.selected_faces', { n: r.indices.length }));
+    });
+    box.querySelector('[data-rule-copy]').addEventListener('click', async () => {
+      const r = ruleMatches(input.value);
+      if (r.error) { status(r.error); return; }
+      const line = `${r.kind} where ${r.rule}`;
+      try { await navigator.clipboard.writeText(line); status(t('app.rule.copied', { line })); } catch { status(t('app.rule.copy_failed', { line })); }
+    });
+    box.querySelector('[data-rule-close]').addEventListener('click', closeRuleBox);
+    box.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeRuleBox(); else if (e.key === 'Enter') box.querySelector('[data-rule-select]').click(); });
+    document.body.appendChild(box);
+    ruleBox = box;
+    light(); input.focus(); input.select();
+  }
+
+  return { isFlatFace, edgeHover, edgePick, facePickAt, showMarks, refFeature, startPick, endPick, pickRef, selectParallel, syncParallel, selectByRule };
+}
